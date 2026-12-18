@@ -138,7 +138,8 @@ function newGame() {
   eaten.clear(); parts = []; pops = []; eagles = [];
   const L = 110;
   m = { x: -L * 0.8, y: L * 0.6, vx: 0, vy: 0, state: 'swing', tree: { x: 0, y: 0 }, treeKey: '0,0', L,
-        z: 1, air: 0, daze: 0, cool: 0, lastKey: null, rot: 0, swept: 0, prevAng: 0, snakeBit: 0 };
+        z: 1, air: 0, daze: 0, cool: 0, lastKey: null, rot: 0, swept: 0, prevAng: 0, snakeBit: 0, tail: [] };
+  for (let k = 0; k < 7; k++) m.tail.push({ x: m.x, y: m.y + 12 + k * 6, px: m.x, py: m.y + 12 + k * 6 });
   m.prevAng = Math.atan2(m.y, m.x);
   game = { mode: 'title', paused: false, t: 0, time: 0, startY: 0, maxY: 0, dist: 0, bananas: 0, style: 0,
            chaser: null, warned: false, overT: 0, banner: null, milestone: 500, newBest: false, shake: 0, eagleT: 4 };
@@ -169,7 +170,7 @@ function crash(msg, color = '#ffd34d', t = 1.2) {
   popup(m.x, m.y - 30, msg, color); sfx.hurt(); game.shake = 0.3;
   burst(m.x, m.y, 10, '#4caf3c', 180, 4, 'leaf');
 }
-function tryGrab() {
+function findTarget() {
   let bestT = null, bd = GRAB_R;
   thingsNear(m.x - GRAB_R, m.y - GRAB_R, m.x + GRAB_R, m.y + GRAB_R, t => {
     if (t.kind !== 'tree') return;
@@ -178,7 +179,12 @@ function tryGrab() {
     const d = Math.hypot(t.x - m.x, t.y - m.y);
     if (d < bd) { bd = d; bestT = t; }
   });
-  if (!bestT) return false;
+  return bestT ? { t: bestT, d: bd } : null;
+}
+function tryGrab() {
+  const found = findTarget();
+  if (!found) return false;
+  const bestT = found.t, bd = found.d;
   if (bestT.snake) { m.lastKey = bestT.i + ',' + bestT.j; m.cool = 0.6; m.snakeBit = 0.6; m.snakeAt = bestT; crash('Snake bite!', '#9dff6a', 1.3); return false; }
   const d = Math.max(40, bd);
   m.state = 'swing'; m.tree = bestT; m.treeKey = bestT.i + ',' + bestT.j; m.L = d; m.swept = 0;
@@ -324,6 +330,7 @@ function update(dt) {
   cam.y += (fy - VH * 0.36 + look - cam.y) * Math.min(1, 4 * dt);
   game.shake = Math.max(0, game.shake - dt);
   if (m.snakeBit > 0) m.snakeBit -= dt;
+  updateTail(dt);
 
   for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 1 - 2.5 * dt; p.vy *= 1 - 2.5 * dt; p.life -= dt; p.rot += dt * 4; }
   parts = parts.filter(p => p.life > 0);
@@ -421,17 +428,49 @@ function drawEagle(e) {
   ctx.restore();
 }
 
+// Tail: a little rope of points that trails behind the monkey's rump and swings with his motion.
+const TAIL_SEG = 6;
+function updateTail(dt) {
+  const s = 1 + (m.state === 'swing' ? 1 : m.state === 'air' ? m.z : 0) * 0.25;
+  const bx = m.x - Math.sin(m.rot) * 12 * s, by = m.y + Math.cos(m.rot) * 12 * s;
+  const damp = Math.pow(0.04, dt);
+  let prevX = bx, prevY = by;
+  m.tail.forEach((p, k) => {
+    const vx = (p.x - p.px) * damp, vy = (p.y - p.py) * damp;
+    p.px = p.x; p.py = p.y;
+    // a lazy idle sway so it never looks frozen
+    const sway = Math.sin(game.t * 3 + k * 0.7) * 18 * dt;
+    p.x += vx + Math.cos(m.rot) * sway; p.y += vy + Math.sin(m.rot) * sway;
+    const dx = p.x - prevX, dy = p.y - prevY, d = Math.hypot(dx, dy) || 1, seg = TAIL_SEG * s;
+    p.x = prevX + dx / d * seg; p.y = prevY + dy / d * seg;
+    prevX = p.x; prevY = p.y;
+  });
+}
+function drawTail() {
+  const s = 1 + (m.state === 'swing' ? 1 : m.state === 'air' ? m.z : 0) * 0.25;
+  const bx = m.x - Math.sin(m.rot) * 12 * s, by = m.y + Math.cos(m.rot) * 12 * s;
+  ctx.strokeStyle = '#3f2410'; ctx.lineWidth = 4 * s; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(bx, by);
+  for (const p of m.tail) ctx.lineTo(p.x, p.y);
+  const a = m.tail[m.tail.length - 1], b = m.tail[m.tail.length - 2];
+  const ang = Math.atan2(a.y - b.y, a.x - b.x);
+  ctx.arc(a.x + Math.cos(ang + Math.PI / 2) * 4 * s, a.y + Math.sin(ang + Math.PI / 2) * 4 * s, 4 * s, ang - Math.PI / 2, ang + Math.PI);
+  ctx.stroke();
+}
+
 // The hero: a squished, extra-wide monkey face with a flat, unbothered stare.
-function drawMonkey(x, y, rot, z, pose) {
+function drawMonkey(x, y, rot, z, pose, withTail = false) {
   const s = 1 + z * 0.25;
   ctx.fillStyle = 'rgba(0,15,0,' + (0.25 + 0.15 * (1 - z)) + ')';
   ctx.beginPath(); ctx.ellipse(x + 6 + z * 26, y + 8 + z * 30, 17 * (1 - z * 0.3), 11 * (1 - z * 0.3), 0, 0, TAU); ctx.fill();
+  if (withTail) drawTail();
   ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(s, s);
   const fur = '#6e4424', light = '#e6c08e', dark = '#3f2410';
   ctx.lineCap = 'round';
-  // tail
-  ctx.strokeStyle = dark; ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.moveTo(0, 12); ctx.quadraticCurveTo(10 * Math.sin(game.t * 7), 26, 4, 32); ctx.arc(8, 32, 4, Math.PI, Math.PI * 2.2); ctx.stroke();
+  if (!withTail) { // static curl for the monkey in the Howler's fist
+    ctx.strokeStyle = dark; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(0, 12); ctx.quadraticCurveTo(6, 24, 2, 30); ctx.stroke();
+  }
   // legs
   ctx.strokeStyle = fur; ctx.lineWidth = 5;
   const kick = pose === 'floor' ? Math.sin(game.t * 16) * 4 : 2;
@@ -498,7 +537,7 @@ function drawWorld() {
   thingsNear(cam.x - 80, cam.y - 80, cam.x + W + 80, cam.y + VH + 80, t => things.push(t));
   const pose = m.state === 'swing' ? 'swing' : m.state === 'air' ? 'air' : m.daze > 0 ? 'daze' : 'floor';
   const showMonkey = game.mode === 'title' || game.mode === 'play';
-  if (showMonkey && m.state === 'floor') drawMonkey(m.x, m.y, m.rot, 0, pose); // under the canopy
+  if (showMonkey && m.state === 'floor') drawMonkey(m.x, m.y, m.rot, 0, pose, true); // under the canopy
   for (const t of things) if (t.kind === 'tree') drawTreeShadow(t);
   for (const t of things) {
     if (t.kind === 'tree') drawTree(t); else if (t.kind === 'snag') drawSnag(t);
@@ -512,10 +551,26 @@ function drawWorld() {
     ctx.fillStyle = '#5fc04a';
     for (let k = 1; k < 4; k++) { const f = k / 4, lx = m.tree.x + (hx - m.tree.x) * f, ly = m.tree.y + (hy - m.tree.y) * f; ctx.beginPath(); ctx.ellipse(lx + 5, ly, 5, 2.5, k, 0, TAU); ctx.fill(); }
   }
-  if (showMonkey && m.state !== 'floor') drawMonkey(m.x, m.y, m.rot, m.state === 'swing' ? 1 : m.z, pose);
-  if (game.mode === 'play' && m.state === 'air') {
-    ctx.strokeStyle = 'rgba(255,255,255,' + (0.12 + 0.2 * (1 - m.z)) + ')'; ctx.lineWidth = 2; ctx.setLineDash([6, 8]);
-    ctx.beginPath(); ctx.arc(m.x, m.y, GRAB_R, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+  if (showMonkey && m.state === 'floor') {
+    // ground marker drawn over the canopy so he's never lost under the trees
+    const pulse = 0.6 + Math.sin(game.t * 6) * 0.3;
+    ctx.strokeStyle = 'rgba(255,170,60,' + pulse + ')'; ctx.lineWidth = 3; ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.arc(m.x, m.y, 26, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+    ctx.globalAlpha = 0.45; drawMonkey(m.x, m.y, m.rot, 0, pose, false); ctx.globalAlpha = 1;
+  }
+  if (showMonkey && m.state !== 'floor') drawMonkey(m.x, m.y, m.rot, m.state === 'swing' ? 1 : m.z, pose, true);
+  // which tree Space will grab
+  if (game.mode === 'play' && m.state !== 'swing' && !(m.state === 'floor' && m.daze > 0)) {
+    const f = findTarget();
+    if (f) {
+      const t = f.t, bad = t.snake, col = bad ? '255,80,90' : '125,249,255', pulse = 0.65 + Math.sin(game.t * 8) * 0.3;
+      ctx.strokeStyle = 'rgba(' + col + ',' + pulse * 0.7 + ')'; ctx.lineWidth = 2; ctx.setLineDash([4, 7]);
+      ctx.beginPath(); ctx.moveTo(m.x, m.y); ctx.lineTo(t.x, t.y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(' + col + ',' + pulse + ')'; ctx.lineWidth = 4;
+      const rr = t.r + 10 + Math.sin(game.t * 8) * 3;
+      for (let k = 0; k < 4; k++) { const a0 = k * TAU / 4 + game.t * 1.5; ctx.beginPath(); ctx.arc(t.x, t.y, rr, a0, a0 + 0.9); ctx.stroke(); }
+      if (bad) { ctx.textAlign = 'center'; ctx.font = '26px ' + TITLE; ctx.fillStyle = 'rgb(' + col + ')'; ctx.fillText('!', t.x, t.y - t.r - 14); }
+    }
   }
   for (const e of eagles) drawEagle(e);
   if (game.chaser) drawHowler(game.chaser);
@@ -548,9 +603,21 @@ function drawHUD() {
   ctx.textAlign = 'right'; ctx.font = '30px ' + TITLE; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(8,30,18,.8)';
   ctx.strokeText(score().toLocaleString(), W - 66, 42); ctx.fillStyle = '#ffe14d'; ctx.fillText(score().toLocaleString(), W - 66, 42);
   ctx.font = '700 14px ' + UI; ctx.fillStyle = '#d6f5dd'; ctx.fillText('Best ' + best.toLocaleString(), W - 66, 62);
-  if (m.state === 'air' && game.mode === 'play') {
-    const bw = 120; panel(W / 2 - bw / 2 - 4, VH - 34, bw + 8, 18, 9, 'rgba(8,30,18,.7)');
-    ctx.fillStyle = m.z > 0.35 ? '#7df9ff' : '#ff6b7f'; ctx.beginPath(); ctx.roundRect(W / 2 - bw / 2, VH - 30, Math.max(1, bw * m.z), 10, 5); ctx.fill();
+  if (game.mode === 'play') {
+    const h = m.state === 'swing' ? 1 : m.state === 'air' ? m.z : 0, bw = 200, bx = W / 2 - bw / 2, by = VH - 44;
+    panel(bx - 70, by - 6, bw + 82, 30, 15, 'rgba(8,30,18,.8)');
+    ctx.textAlign = 'left'; ctx.font = '700 14px ' + UI; ctx.fillStyle = '#d6f5dd'; ctx.fillText('Height', bx - 58, by + 14);
+    panel(bx, by, bw, 18, 9, 'rgba(255,255,255,.12)');
+    ctx.fillStyle = h > 0.35 ? '#7df9ff' : '#ff6b7f'; ctx.beginPath(); ctx.roundRect(bx, by, Math.max(2, bw * h), 18, 9); ctx.fill();
+  }
+  if (game.mode === 'play' && m.state === 'floor') {
+    // darken the edges and say it plainly
+    const g = ctx.createRadialGradient(W / 2, VH / 2, Math.min(W, VH) * 0.3, W / 2, VH / 2, Math.max(W, VH) * 0.75);
+    g.addColorStop(0, 'rgba(40,20,0,0)'); g.addColorStop(1, 'rgba(40,20,0,.55)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, VH);
+    const msg = m.daze > 0 ? 'ON THE GROUND!' : 'ON THE GROUND — get near a tree and press Space';
+    ctx.textAlign = 'center'; ctx.font = (m.daze > 0 ? '30px ' : '20px ') + TITLE; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(30,15,0,.9)';
+    ctx.strokeText(msg, W / 2, VH - 62); ctx.fillStyle = '#ffb13c'; ctx.fillText(msg, W / 2, VH - 62);
   }
   const c = game.chaser;
   if (c && game.mode === 'play' && c.y < cam.y - 30) {
